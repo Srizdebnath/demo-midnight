@@ -1,4 +1,3 @@
-import "dotenv/config";
 import { WalletBuilder } from "@midnight-ntwrk/wallet";
 import { deployContract } from "@midnight-ntwrk/midnight-js-contracts";
 import { httpClientProofProvider } from "@midnight-ntwrk/midnight-js-http-client-proof-provider";
@@ -9,7 +8,7 @@ import {
   NetworkId,
   setNetworkId,
   getZswapNetworkId,
-  getLedgerNetworkId,
+  getLedgerNetworkId
 } from "@midnight-ntwrk/midnight-js-network-id";
 import { createBalancedTx } from "@midnight-ntwrk/midnight-js-types";
 import { nativeToken, Transaction } from "@midnight-ntwrk/ledger";
@@ -17,18 +16,26 @@ import { Transaction as ZswapTransaction } from "@midnight-ntwrk/zswap";
 import { WebSocket } from "ws";
 import * as fs from "fs";
 import * as path from "path";
+import * as readline from "readline/promises";
 import * as Rx from "rxjs";
 import { type Wallet } from "@midnight-ntwrk/wallet-api";
-import chalk from "chalk";
-import { MidnightProviders } from "./providers/midnight-providers.js";
-import { EnvironmentManager } from "./utils/environment.js";
+
 
 // Fix WebSocket for Node.js environment
 // @ts-ignore
 globalThis.WebSocket = WebSocket;
 
-// Configure for Midnight Testnet
-setNetworkId(NetworkId.TestNet);
+// Configure for local undeployed network
+setNetworkId(NetworkId.Undeployed);
+
+
+const LOCAL_CONFIG = {
+  indexer: "http://127.0.0.1:8080/api/v1/graphql",
+  indexerWS: "ws://127.0.0.1:8080/api/v1/graphql/ws",
+  node: "http://127.0.0.1:9944",
+  proofServer: "http://127.0.0.1:6300"
+};
+
 
 const waitForFunds = (wallet: Wallet) =>
   Rx.firstValueFrom(
@@ -47,171 +54,167 @@ const waitForFunds = (wallet: Wallet) =>
     )
   );
 
+
 async function main() {
-  console.log();
-  console.log(chalk.blue.bold("━".repeat(60)));
-  console.log(chalk.blue.bold("🌙  my-app Deployment"));
-  console.log(chalk.blue.bold("━".repeat(60)));
-  console.log();
+  console.log("Midnight Hello World Deployment\n");
+
+  const rl = readline.createInterface({
+    input: process.stdin,
+    output: process.stdout
+  });
+
+  let walletSeed = "";
 
   try {
-    // Validate environment
-    EnvironmentManager.validateEnvironment();
+    // Ask user if they have an existing wallet seed
+    const choice = await rl.question("Do you have a wallet seed? (y/n): ");
 
-    const networkConfig = EnvironmentManager.getNetworkConfig();
-    const contractName = process.env.CONTRACT_NAME || "hello-world";
-
-    // Check if contract is compiled
-    if (!EnvironmentManager.checkContractCompiled(contractName)) {
-      console.error("❌ Contract not compiled! Run: npm run compile");
-      process.exit(1);
+    if (choice.toLowerCase() === "y" || choice.toLowerCase() === "yes") {
+      // Use existing seed
+      walletSeed = await rl.question("Enter your 64-character seed: ");
+    } else {
+      // Generate new wallet seed
+      const bytes = new Uint8Array(32);
+      // @ts-ignore
+      crypto.getRandomValues(bytes);
+      walletSeed = Array.from(bytes, (b) =>
+        b.toString(16).padStart(2, "0")
+      ).join("");
+      console.log(`\nSAVE THIS SEED: ${walletSeed}\n`);
     }
+  } catch (error) {
+    console.error("Failed:", error);
+    process.exit(1);
+  } finally {
+    rl.close();
+  }
 
-    const walletSeed = process.env.WALLET_SEED!;
+  // Build wallet from seed
+  console.log("Building wallet...");
+  const wallet = await WalletBuilder.buildFromSeed(
+  LOCAL_CONFIG.indexer,
+  LOCAL_CONFIG.indexerWS,
+  LOCAL_CONFIG.proofServer,
+  LOCAL_CONFIG.node,
+  walletSeed,
+  getZswapNetworkId(),
+  "info"
+);
 
-    // Build wallet from seed
-    console.log("Building wallet...");
-    const wallet = await WalletBuilder.buildFromSeed(
-      networkConfig.indexer,
-      networkConfig.indexerWS,
-      networkConfig.proofServer,
-      networkConfig.node,
-      walletSeed,
-      getZswapNetworkId(),
-      "info"
-    );
 
-    wallet.start();
-    const state = await Rx.firstValueFrom(wallet.state());
+  wallet.start();
+  const state = await Rx.firstValueFrom(wallet.state());
 
-    console.log(chalk.cyan.bold("📍 Wallet Address:"));
-    console.log(chalk.white(`   ${state.address}`));
-    console.log();
+  console.log(`Your wallet address is: ${state.address}`);
 
-    let balance = state.balances[nativeToken()] || 0n;
+  let balance = state.balances[nativeToken()] || 0n;
 
-    if (balance === 0n) {
-      console.log(chalk.yellow.bold("💰 Balance: ") + chalk.red.bold("0 DUST"));
-      console.log();
-      console.log(chalk.red.bold("❌ Wallet needs funding to deploy contracts."));
-      console.log();
-      console.log(chalk.magenta.bold("━".repeat(60)));
-      console.log(chalk.magenta.bold("📝 How to Get Test Tokens:"));
-      console.log(chalk.magenta.bold("━".repeat(60)));
-      console.log();
-      console.log(chalk.white("   1. ") + chalk.cyan("Visit: ") + chalk.underline("https://midnight.network/test-faucet"));
-      console.log(chalk.white("   2. ") + chalk.cyan("Paste your wallet address (shown above)"));
-      console.log(chalk.white("   3. ") + chalk.cyan("Request tokens from the faucet"));
-      console.log();
-      console.log(chalk.gray("━".repeat(60)));
-      console.log(chalk.gray("⏱️  Faucet transactions can take 2-5 minutes to process."));
-      console.log(chalk.gray("━".repeat(60)));
-      console.log();
-      console.log(chalk.yellow.bold("💡 Options while waiting:"));
-      console.log(chalk.white("   • ") + chalk.cyan("Let this script wait (it will auto-detect when funds arrive)"));
-      console.log(chalk.white("   • ") + chalk.cyan("OR press ") + chalk.yellow("Ctrl+C") + chalk.cyan(" to stop, then check balance with:"));
-      console.log(chalk.yellow.bold("     npm run check-balance"));
-      console.log(chalk.white("   • ") + chalk.cyan("Once funded, run: ") + chalk.yellow.bold("npm run deploy"));
-      console.log();
-      console.log(chalk.blue("⏳ Waiting to receive tokens..."));
-      balance = await waitForFunds(wallet);
+  if (balance === 0n) {
+    console.log(`Your wallet balance is: 0`);
+    console.log("Visit: https://midnight.network/test-faucet to get some funds.");
+    console.log(`Waiting to receive tokens...`);
+    balance = await waitForFunds(wallet);
+  }
+
+  console.log(`Balance: ${balance}`);
+
+
+  // Load compiled contract files
+  console.log("Loading contract...");
+  const contractPath = path.join(process.cwd(), "contracts");
+  const contractModulePath = path.join(
+    contractPath,
+    "managed",
+    "hello-world",
+    "contract",
+    "index.cjs"
+  );
+
+  if (!fs.existsSync(contractModulePath)) {
+    console.error("Contract not found! Run: npm run compile");
+    process.exit(1);
+  }
+
+  const HelloWorldModule = await import(contractModulePath);
+  const contractInstance = new HelloWorldModule.Contract({});
+
+
+  // Create wallet provider for transactions
+  const walletState = await Rx.firstValueFrom(wallet.state());
+
+  const walletProvider = {
+    coinPublicKey: walletState.coinPublicKey,
+    encryptionPublicKey: walletState.encryptionPublicKey,
+    balanceTx(tx: any, newCoins: any) {
+      return wallet
+        .balanceTransaction(
+          ZswapTransaction.deserialize(
+            tx.serialize(getLedgerNetworkId()),
+            getZswapNetworkId()
+          ),
+          newCoins
+        )
+        .then((tx) => wallet.proveTransaction(tx))
+        .then((zswapTx) =>
+          Transaction.deserialize(
+            zswapTx.serialize(getZswapNetworkId()),
+            getLedgerNetworkId()
+          )
+        )
+        .then(createBalancedTx);
+    },
+    submitTx(tx: any) {
+      return wallet.submitTransaction(tx);
     }
+  };
 
-    console.log(chalk.yellow.bold("💰 Balance: ") + chalk.green.bold(`${balance} DUST`));
-    console.log();
+  // Configure all required providers
+  console.log("Setting up providers...");
+  const zkConfigPath = path.join(contractPath, "managed", "hello-world");
+  const providers = {
+    privateStateProvider: levelPrivateStateProvider({
+      privateStateStoreName: "hello-world-state"
+    }),
+    publicDataProvider: indexerPublicDataProvider(
+      LOCAL_CONFIG.indexer,
+      LOCAL_CONFIG.indexerWS
+    ),
+    zkConfigProvider: new NodeZkConfigProvider(zkConfigPath),
+    proofProvider: httpClientProofProvider(LOCAL_CONFIG.proofServer),
+    walletProvider: walletProvider,
+    midnightProvider: walletProvider
+  };
 
-    // Load compiled contract files
-    console.log(chalk.gray("📦 Loading contract..."));
-    const contractPath = path.join(process.cwd(), "contracts");
-    const contractModulePath = path.join(
-      contractPath,
-      "managed",
-      contractName,
-      "contract",
-      "index.cjs"
-    );
 
-    const HelloWorldModule = await import(contractModulePath);
-    const contractInstance = new HelloWorldModule.Contract({});
+  // Deploy contract to blockchain
+  console.log("Deploying contract (30-60 seconds)...");
 
-    // Create wallet provider for transactions
-    const walletState = await Rx.firstValueFrom(wallet.state());
-
-    const walletProvider = {
-      coinPublicKey: walletState.coinPublicKey,
-      encryptionPublicKey: walletState.encryptionPublicKey,
-      balanceTx(tx: any, newCoins: any) {
-        return wallet
-          .balanceTransaction(
-            ZswapTransaction.deserialize(
-              tx.serialize(getLedgerNetworkId()),
-              getZswapNetworkId()
-            ),
-            newCoins
-          )
-          .then((tx) => wallet.proveTransaction(tx))
-          .then((zswapTx) =>
-            Transaction.deserialize(
-              zswapTx.serialize(getZswapNetworkId()),
-              getLedgerNetworkId()
-            )
-          )
-          .then(createBalancedTx);
-      },
-      submitTx(tx: any) {
-        return wallet.submitTransaction(tx);
-      },
-    };
-
-    // Configure all required providers
-    console.log("Setting up providers...");
-    const providers = MidnightProviders.create({
-      contractName,
-      walletProvider,
-      networkConfig,
-    });
-
-    // Deploy contract to blockchain
-    console.log(chalk.blue("🚀 Deploying contract (30-60 seconds)..."));
-    console.log();
-
+  try {
     const deployed = await deployContract(providers, {
       contract: contractInstance,
       privateStateId: "helloWorldState",
-      initialPrivateState: {},
+      initialPrivateState: {}
     });
 
     const contractAddress = deployed.deployTxData.public.contractAddress;
 
     // Save deployment information
-    console.log();
-    console.log(chalk.green.bold("━".repeat(60)));
-    console.log(chalk.green.bold("🎉 CONTRACT DEPLOYED SUCCESSFULLY!"));
-    console.log(chalk.green.bold("━".repeat(60)));
-    console.log();
-    console.log(chalk.cyan.bold("📍 Contract Address:"));
-    console.log(chalk.white(`   ${contractAddress}`));
-    console.log();
+    console.log("\nDEPLOYED!");
+    console.log(`Contract: ${contractAddress}\n`);
 
     const info = {
       contractAddress,
-      deployedAt: new Date().toISOString(),
-      network: networkConfig.name,
-      contractName,
+      deployedAt: new Date().toISOString()
     };
 
     fs.writeFileSync("deployment.json", JSON.stringify(info, null, 2));
-    console.log(chalk.gray("✅ Saved to deployment.json"));
-    console.log();
+    console.log("Saved to deployment.json");
 
+  } catch (error) {
+    console.error("Deployment failed:", error);
+  } finally {
     // Close wallet connection
     await wallet.close();
-  } catch (error) {
-    console.log();
-    console.log(chalk.red.bold("❌ Deployment Failed:"));
-    console.error(chalk.red(error instanceof Error ? error.message : String(error)));
-    console.log();
-    process.exit(1);
   }
 }
 
